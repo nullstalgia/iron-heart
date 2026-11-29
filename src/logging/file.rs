@@ -9,6 +9,7 @@ use std::io::SeekFrom;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
+use tempfile::TempDir;
 use tokio::fs::{File, create_dir};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::broadcast::Receiver as BReceiver;
@@ -47,7 +48,12 @@ enum TxtMethod {
     Handle(File),
 
     /// Move a new file on top of the old one
-    Move(PathBuf),
+    Move {
+        // Kept as a dir drop guard
+        _temp_dir: TempDir,
+        temp_path: PathBuf,
+        dest_path: PathBuf,
+    },
 }
 
 macro_rules! try_until_err_count_is {
@@ -160,11 +166,20 @@ impl FileLoggingActor {
         if self.misc_settings.write_bpm_to_file || self.misc_settings.write_rr_to_file {
             let keep_open = self.misc_settings.bpm_file_keep_open;
             let dest_path: PathBuf = txt_path.clone().into();
+            let dest_name = dest_path.file_name().ok_or_else(|| AppError::CreateFile {
+                path: dest_path.clone(),
+                source: std::io::Error::other("destination has no file name"),
+            })?;
 
-            let initial_path = if keep_open {
-                dest_path.clone()
+            let (initial_path, temp_dir_opt) = if keep_open {
+                (dest_path.clone(), None)
             } else {
-                dest_path.with_added_extension(BPM_FILE_TEMP_EXT)
+                let temp_dir = tempfile::TempDir::new()?;
+                let temp_path = temp_dir
+                    .path()
+                    .join(dest_name)
+                    .with_added_extension(BPM_FILE_TEMP_EXT);
+                (temp_path, Some(temp_dir))
             };
 
             let file = try_until_err_count_is!(5, async {
@@ -180,9 +195,7 @@ impl FileLoggingActor {
                 source: e,
             })?;
 
-            self.txt = Some(if keep_open {
-                TxtMethod::Handle(file)
-            } else {
+            self.txt = Some(if let Some(temp_dir) = temp_dir_opt {
                 try_until_err_count_is!(5, async {
                     tokio::fs::rename(&initial_path, &dest_path).await
                 })
@@ -190,7 +203,13 @@ impl FileLoggingActor {
                     path: dest_path.clone(),
                     source: e,
                 })?;
-                TxtMethod::Move(dest_path)
+                TxtMethod::Move {
+                    _temp_dir: temp_dir,
+                    temp_path: initial_path,
+                    dest_path,
+                }
+            } else {
+                TxtMethod::Handle(file)
             });
         }
         self.files_initialized = true;
@@ -233,9 +252,11 @@ impl FileLoggingActor {
         let mut rename_args = None;
         let file_opt: Option<&mut File> = match &mut self.txt {
             Some(TxtMethod::Handle(handle)) => Some(handle),
-            Some(TxtMethod::Move(dest)) => {
-                let temp_path = dest.with_added_extension(BPM_FILE_TEMP_EXT);
-
+            Some(TxtMethod::Move {
+                _temp_dir: _,
+                temp_path,
+                dest_path,
+            }) => {
                 let file = try_until_err_count_is!(5, async {
                     File::options()
                         .create(true)
@@ -248,7 +269,7 @@ impl FileLoggingActor {
                     path: temp_path.clone(),
                     source: e,
                 })?;
-                rename_args = Some((temp_path, dest.to_owned()));
+                rename_args = Some((temp_path, dest_path));
                 Some(file_opt.insert(file))
             }
             None => None,
