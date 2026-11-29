@@ -47,7 +47,10 @@ enum TxtMethod {
     Handle(File),
 
     /// Move a new file on top of the old one
-    Move(PathBuf),
+    Move {
+        temp_path: PathBuf,
+        dest_path: PathBuf,
+    },
 }
 
 macro_rules! try_until_err_count_is {
@@ -190,7 +193,10 @@ impl FileLoggingActor {
                     path: dest_path.clone(),
                     source: e,
                 })?;
-                TxtMethod::Move(dest_path)
+                TxtMethod::Move {
+                    temp_path: initial_path,
+                    dest_path,
+                }
             });
         }
         self.files_initialized = true;
@@ -233,9 +239,10 @@ impl FileLoggingActor {
         let mut rename_args = None;
         let file_opt: Option<&mut File> = match &mut self.txt {
             Some(TxtMethod::Handle(handle)) => Some(handle),
-            Some(TxtMethod::Move(dest)) => {
-                let temp_path = dest.with_added_extension(BPM_FILE_TEMP_EXT);
-
+            Some(TxtMethod::Move {
+                temp_path,
+                dest_path,
+            }) => {
                 let file = try_until_err_count_is!(5, async {
                     File::options()
                         .create(true)
@@ -248,7 +255,7 @@ impl FileLoggingActor {
                     path: temp_path.clone(),
                     source: e,
                 })?;
-                rename_args = Some((temp_path, dest.to_owned()));
+                rename_args = Some((temp_path, dest_path));
                 Some(file_opt.insert(file))
             }
             None => None,
@@ -283,5 +290,18 @@ impl FileLoggingActor {
         self.last_rr = *reported_rr;
 
         Ok(())
+    }
+}
+
+impl Drop for FileLoggingActor {
+    fn drop(&mut self) {
+        if let Some(TxtMethod::Move {
+            temp_path,
+            dest_path: _,
+        }) = &self.txt
+            && temp_path.exists()
+        {
+            _ = std::fs::remove_file(temp_path);
+        }
     }
 }
