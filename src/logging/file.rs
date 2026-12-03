@@ -14,7 +14,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::broadcast::Receiver as BReceiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const CSV_FILE_PREFIX: &str = "nih-";
 const BPM_FILE_TEMP_EXT: &str = "tmp";
@@ -155,11 +155,25 @@ impl FileLoggingActor {
                     .open(&csv_file_path)
                     .await
                     .map_err(|e| AppError::CreateFile {
-                        path: csv_file_path,
+                        path: csv_file_path.clone(),
                         source: e,
                     })?,
             ));
+
+            debug!(
+                "csv output file initialized at: {}",
+                csv_file_path
+                    .canonicalize()
+                    .unwrap_or_else(|e| {
+                        error!(
+                            "couldn't canonicalize initial csv path, despite being created successfully? {e}"
+                        );
+                        csv_file_path.clone()
+                    })
+                    .display()
+            );
         }
+
         if self.misc_settings.write_bpm_to_file || self.misc_settings.write_rr_to_file {
             let keep_open = self.misc_settings.bpm_file_keep_open;
             let dest_path: PathBuf = txt_path.clone().into();
@@ -182,6 +196,19 @@ impl FileLoggingActor {
                 path: initial_path.clone(),
                 source: e,
             })?;
+
+            debug!(
+                "bpm output file initialized at: {}",
+                initial_path
+                    .canonicalize()
+                    .unwrap_or_else(|e| {
+                        error!(
+                            "couldn't canonicalize initial bpm path, despite being created successfully? {e}"
+                        );
+                        initial_path.clone()
+                    })
+                    .display()
+            );
 
             self.txt = Some(if keep_open {
                 TxtMethod::Handle(file)
